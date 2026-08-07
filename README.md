@@ -8,11 +8,14 @@ Intel userspace too old to drive the NPU50xx, so it only sees the CPU and GPU.
 This repo is the recipe that rebuilds Frigate on Ubuntu 24.04 with the newer
 Intel NPU stack so `device: NPU` actually works.
 
-This repo deliberately does **not** vendor Frigate source. It ships:
+Frigate is MIT-licensed, so this repo vendors the **patched Docker build tree**
+(`docker/`) so you can rebuild the image yourself, exactly as we did. It ships:
 
-- `patches/` - the exact changes on top of upstream v0.17.2 (all the knowledge)
-- `build.sh` - clones official Frigate at a pinned tag, applies the patches,
-  generates the gitignored version files, and builds the image
+- `docker/main/` - upstream v0.17.2 Frigate build tree with the NPU/Ubuntu 24.04
+  patches already applied (Frigate is MIT; see LICENSE for attribution)
+- `patches/` - the raw diffs behind those changes, as reference
+- `build.sh` - clones official Frigate at a pinned tag, overlays our `docker/main`
+  over the clone, generates the version files, and builds the image
 - `compose/docker-compose.yml` - device mapping for the GPU + NPU
 - `config/config.yml` - the NPU detector config
 - `README.md` - you are here
@@ -45,9 +48,9 @@ TAG=my/frigate:1.0 ./build.sh # custom tag
 ```
 
 `build.sh` clones `blakeblackshear/frigate` at `v0.17.2` (commit
-`3d4dd3ac4`), applies every file under `patches/` with `git apply`, writes the
-two gitignored version files, and runs `docker buildx build` against
-`docker/main/Dockerfile` with Ubuntu 24.04 bases.
+`3d4dd3ac4`), overlays the vendored patched build tree at `docker/main` onto
+the clone, writes the two gitignored version files, and runs
+`docker buildx build` against `docker/main/Dockerfile` with Ubuntu 24.04 bases.
 
 > Requires Docker with buildx. The build needs network access to GitHub, the
 > deadsnakes PPA, and the Intel repos.
@@ -117,6 +120,11 @@ should list `accel0`.
 ---
 
 ## What each patch does
+
+The files under `patches/` are the raw diffs behind the vendored build tree.
+The same changes are already applied to the files in `docker/main/`, so you
+don't need to apply them yourself; keep them here as reference for what was
+changed relative to upstream v0.17.2.
 
 | Patch | Why |
 | --- | --- |
