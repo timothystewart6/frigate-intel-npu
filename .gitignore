@@ -1,0 +1,9 @@
+# Runtime directories created by compose (docker-compose mounts ./media and
+# ./model relative to compose/, and frigate writes into them)
+media/
+model/
+
+# Frigate writes to the mounted config dir at runtime; keep the checked-in
+# example at config/config.yml but ignore anything else that appears there.
+config/*
+!config/config.yml

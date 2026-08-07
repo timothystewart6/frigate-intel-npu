@@ -1,0 +1,98 @@
+diff --git a/docker/main/install_deps.sh b/docker/main/install_deps.sh
+index 330caff9f..b13888d91 100755
+--- a/docker/main/install_deps.sh
++++ b/docker/main/install_deps.sh
+@@ -12,7 +12,6 @@ apt-get -qq install --no-install-recommends -y \
+     lbzip2 \
+     procps vainfo \
+     unzip locales tzdata libxml2 xz-utils \
+-    python3.11 \
+     curl \
+     lsof \
+     jq \
+@@ -21,9 +20,18 @@ apt-get -qq install --no-install-recommends -y \
+     libglib2.0-0 \
+     libusb-1.0.0 \
+     python3-h2 \
+-    libgomp1  # memryx detector
++    libgomp1 \
++    software-properties-common  # provides add-apt-repository for the deadsnakes PPA
+ 
+-update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
++# Ubuntu 24.04 ships Python 3.12, but Frigate 0.17.2 wheels are cp311-pinned.
++# Add the deadsnakes Noble PPA for Python 3.11 and keep the upstream wheel set.
++add-apt-repository -y ppa:deadsnakes/ppa
++apt-get -qq update
++apt-get -qq install --no-install-recommends -y \
++    python3.11 \
++    python3.11-dev \
++    python3.11-venv \
++    python3.11-distutils
+ 
+ mkdir -p -m 600 /root/.gnupg
+ 
+@@ -71,12 +79,8 @@ fi
+ 
+ # arch specific packages
+ if [[ "${TARGETARCH}" == "amd64" ]]; then
+-  # Install non-free version of i965 driver
+-  sed -i -E "/^Components: main$/s/main/main contrib non-free non-free-firmware/" "/etc/apt/sources.list.d/debian.sources" \
+-      && apt-get -qq update \
+-      && apt-get install --no-install-recommends --no-install-suggests -y i965-va-driver-shaders \
+-      && sed -i -E "/^Components: main contrib non-free non-free-firmware$/s/main contrib non-free non-free-firmware/main/" "/etc/apt/sources.list.d/debian.sources" \
+-      && apt-get update
++  # Ubuntu: no i965-va-driver-shaders (Debian-only). VAAPI/QSV is provided by
++  # intel-media-va-driver-non-free from the intel graphics repo below.
+ 
+     # install amd / intel-i965 driver packages
+     apt-get -qq install --no-install-recommends --no-install-suggests -y \
+@@ -89,7 +93,7 @@ if [[ "${TARGETARCH}" == "amd64" ]]; then
+ 
+     # use intel apt intel packages
+     wget -qO - https://repositories.intel.com/gpu/intel-graphics.key | gpg --yes --dearmor --output /usr/share/keyrings/intel-graphics.gpg
+-    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu jammy client" | tee /etc/apt/sources.list.d/intel-gpu-jammy.list
++    echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu noble client" | tee /etc/apt/sources.list.d/intel-gpu-noble.list
+     apt-get -qq update
+     apt-get -qq install --no-install-recommends --no-install-suggests -y \
+         intel-media-va-driver-non-free libmfx1 libmfxgen1 libvpl2
+@@ -119,14 +123,22 @@ if [[ "${TARGETARCH}" == "amd64" ]]; then
+     wget https://github.com/intel/compute-runtime/releases/download/24.52.32224.5/intel-level-zero-gpu_1.6.32224.5_amd64.deb
+     wget https://github.com/intel/intel-graphics-compiler/releases/download/v2.5.6/intel-igc-opencl-2_2.5.6+18417_amd64.deb
+     wget https://github.com/intel/intel-graphics-compiler/releases/download/v2.5.6/intel-igc-core-2_2.5.6+18417_amd64.deb
+-    # npu packages
+-    wget https://github.com/oneapi-src/level-zero/releases/download/v1.21.9/level-zero_1.21.9+u22.04_amd64.deb
+-    wget https://github.com/intel/linux-npu-driver/releases/download/v1.17.0/intel-driver-compiler-npu_1.17.0.20250508-14912879441_ubuntu22.04_amd64.deb
+-    wget https://github.com/intel/linux-npu-driver/releases/download/v1.17.0/intel-fw-npu_1.17.0.20250508-14912879441_ubuntu22.04_amd64.deb
+-    wget https://github.com/intel/linux-npu-driver/releases/download/v1.17.0/intel-level-zero-npu_1.17.0.20250508-14912879441_ubuntu22.04_amd64.deb
+-
+-    dpkg -i *.deb
+-    rm *.deb
++    # npu packages - Panther Lake (NPU50xx) validated stack on Ubuntu 24.04
++    # Level Zero loader 1.28.2 (matches Intel v1.35 validated matrix)
++    wget https://github.com/oneapi-src/level-zero/releases/download/v1.28.2/level-zero_1.28.2%2Bu24.04_amd64.deb
++
++    # Intel v1.35.0 distributes the NPU debs as a single ubuntu2404 tarball.
++    # Download and extract, then install only the compiler + level-zero-npu.
++    # intel-fw-npu is intentionally skipped: the host kernel already loads the
++    # working vpu_50xx firmware, and firmware does not belong in the image.
++    wget https://github.com/intel/linux-npu-driver/releases/download/v1.35.0/linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
++    tar -xzf linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
++    rm linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
++
++    # Install every deb downloaded above (GPU compute + level-zero loader + NPU
++    # compiler/driver) except intel-fw-npu, preserving upstream GPU runtime.
++    dpkg -i $(find . -maxdepth 1 -name '*.deb' ! -name 'intel-fw-npu*')
++    rm -f *.deb
+ fi
+ 
+ if [[ "${TARGETARCH}" == "arm64" ]]; then
+@@ -143,6 +155,9 @@ apt-get clean autoclean -y
+ apt-get autoremove --purge -y
+ rm -rf /var/lib/apt/lists/*
+ 
++# Assert python3 -> python3.11 only after all apt/Ubuntu work is complete.
++update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
++
+ # Install yq, for frigate-prepare and go2rtc echo source
+ curl -fsSL \
+     "https://github.com/mikefarah/yq/releases/download/v4.48.2/yq_linux_$(dpkg --print-architecture)" \

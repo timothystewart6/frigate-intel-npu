@@ -1,0 +1,59 @@
+# Frigate config with the OpenVINO detector on the Intel NPU.
+#
+# Two gotchas that are easy to miss (see README):
+#   1. model_path goes on the detector, while the model block is TOP-LEVEL.
+#      A model block nested under detectors is silently nulled out by Frigate,
+#      which breaks detection.
+#   2. model_type must be 'yolo-generic' on the 0.17.x line. Plain 'yolo' is
+#      not accepted and Frigate silently falls back to a CPU detector.
+#
+# place this file at ./config/config.yml next to compose/docker-compose.yml and
+# adjust the camera stream. model_path points at the OpenVINO IR mounted read-
+# only into the container at /openvino-model (see the compose volume).
+
+mqtt:
+  enabled: false
+
+detectors:
+  openvino:
+    type: openvino
+    device: NPU
+    model_path: /openvino-model/yolov9t.xml
+
+model:
+  model_type: yolo-generic
+  width: 640
+  height: 640
+
+ffmpeg:
+  hwaccel_args: preset-vaapi
+
+objects:
+  track:
+    - person
+    - car
+    - dog
+    - cat
+
+record:
+  enabled: true
+  continuous:
+    days: 0
+  motion:
+    days: 5
+
+cameras:
+  placeholder:
+    ffmpeg:
+      inputs:
+        - path: rtsp://user:pass@camera.example.local:554/stream
+          roles:
+            - detect
+      output_args:
+        record: preset-record-generic-audio-copy
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+    record:
+      enabled: true

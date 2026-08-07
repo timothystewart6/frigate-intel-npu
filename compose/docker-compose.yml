@@ -1,0 +1,47 @@
+# Frigate with the Intel NPU (Panther Lake / Core Ultra 300-series) detector.
+#
+# Built from ../build.sh which produces the frigate:0.17.2-ubuntu24-npu image
+# (Ubuntu 24.04 + OpenVINO 2026.2.1 + level-zero 1.28.2 +
+# intel-level-zero-npu 1.35.0). The stock ghcr.io/blakeblackshear/frigate image
+# cannot drive the NPU50xx, so do NOT use it for NPU detection.
+#
+# Hardware exposed to the container:
+#   /dev/dri/renderD128 - Intel integrated GPU (Xe / Quick Sync) for VAAPI decode
+#   /dev/accel          - the Intel NPU for OpenVINO object detection
+#
+# group_add "993" must match the render group gid on your host (check with
+# `getent group render`). Adjust if yours differs.
+#
+# Adjust the model volume to point at your OpenVINO IR (.xml + .bin).
+# Start with:  docker compose up -d
+
+services:
+  frigate:
+    container_name: frigate
+    privileged: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    image: frigate:0.17.2-ubuntu24-npu
+    shm_size: "512mb"
+    group_add:
+      - "44"
+      - "993"
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+      - /dev/accel:/dev/accel
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ./config:/config
+      - ./media:/media/frigate
+      - ./model:/openvino-model:ro
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+    ports:
+      - "8971:8971"
+      - "8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
+    environment:
+      FRIGATE_RTSP_PASSWORD: "change-me"
