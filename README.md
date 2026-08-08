@@ -62,10 +62,19 @@ Frigate is MIT-licensed, so this repo vendors the **patched Docker build tree**
 | level-zero loader | 1.28.2 |
 | intel-driver-compiler-npu | 1.35.0 |
 | intel-level-zero-npu | 1.35.0 |
+| intel-media-va-driver (VAAPI layer) | 26.2.2 (kobuk PPA, `-vaapi` image) |
 
 **intel-fw-npu is intentionally NOT installed** in the image. The host kernel
 loads the working `vpu_50xx` firmware, and firmware does not belong inside a
 container.
+
+Frigate ships **two images**: `frigate:0.17.2-ubuntu24-npu` (NPU detector only)
+and `frigate:0.17.2-ubuntu24-npu-vaapi`. The `-vaapi` image layers a modern Intel
+media driver on top so the Panther Lake iGPU can do H.264/HEVC hardware decode
+(`preset-vaapi`). The base NPU image's bundled media driver (24.3.4 from the Intel
+apt repo) cannot init VAAPI on Panther Lake, so use the `-vaapi` image on hosts
+that rely on hardware decode. `build.sh` builds both; `compose/docker-compose.yml`
+uses the `-vaapi` image.
 
 ---
 
@@ -95,8 +104,8 @@ ones pinned here; the recipe is validated only for the combination above.
 ## Build
 
 ```bash
-./build.sh                    # image tag frigate:0.17.2-ubuntu24-npu
-TAG=my/frigate:1.0 ./build.sh # custom tag
+./build.sh                    # builds frigate:0.17.2-ubuntu24-npu and -vaapi
+TAG=my/frigate:1.0 ./build.sh # custom base tag (derives -vaapi from it)
 ```
 
 `build.sh` clones `blakeblackshear/frigate` at tag `v0.17.2`, but the **full
@@ -111,6 +120,12 @@ checkout does not match it, so the build is pinned to the vendored build tree.
 It then overlays the vendored tree at `docker/main` onto the clone, writes the
 two gitignored version files, and runs `docker buildx build` against
 `docker/main/Dockerfile` with Ubuntu 24.04 bases.
+
+`build.sh` builds **two images**. First the base `$TAG` (NPU detector, Intel-repo
+media driver), then `$TAG-vaapi` from `docker/main/Dockerfile.vaapi`, which swaps
+in the modern kobuk-PPA Intel media driver for H.264/HEVC VAAPI decode on the
+Panther Lake iGPU. Use the `-vaapi` image on hosts that rely on hardware decode;
+`compose/docker-compose.yml` points at it.
 
 > Requires Docker with buildx. The build needs network access to GitHub, the
 > deadsnakes PPA, and the Intel repos.
@@ -277,6 +292,14 @@ on Ubuntu 24.04 with the Intel NPU stack:
   Intel NPU tarball, the Level Zero `.deb`, and `get-pip.py`, and fail the
   build on a mismatch. This turns "pinned URL" into a supply-chain-verifiable
   download for the artifacts this change introduced.
+- `Dockerfile.vaapi` - a second, derived image layer (`-vaapi`) that replaces
+  the Intel-repo media driver with the modern kobuk-PPA
+  `intel-media-va-driver-non-free` (26.2.x) so the Panther Lake iGPU can do
+  H.264/HEVC VAAPI decode. The base NPU image's bundled media driver (24.3.4)
+  cannot init VAAPI on Panther Lake. `build.sh` builds this on top of the NPU
+  image; `compose/docker-compose.yml` uses the `-vaapi` image. The PPA key is
+  inlined because the base image's python3 (3.11) lacks `apt_pkg`, so
+  `add-apt-repository` breaks.
 
 ---
 
@@ -303,6 +326,11 @@ on Ubuntu 24.04 with the Intel NPU stack:
   and install the `.deb` files, but skip `intel-fw-npu`.
 - **The NPU cannot compile dynamic shapes**; convert models (e.g. with `ovc`)
   at a static input, or benchmark_app/compile will fail.
+- **VAAPI on Panther Lake needs a modern media driver.** The Intel apt repo's
+  `intel-media-va-driver-non-free` (24.3.4) cannot init VAAPI on the Xe iGPU.
+  Install the kobuk-PPA build (26.2.x) as a derived `-vaapi` image layer, and
+  drop the base image's leftover Intel GPU apt repo first (its key is removed at
+  build time, so apt fails with NO_PUBKEY at runtime). Validate with `vainfo`.
 
 ---
 

@@ -72,6 +72,22 @@ docker buildx build \
     -t "$TAG" \
     .
 
+# Build the VAAPI variant on top of the base NPU image. The base image's
+# intel-media-va-driver (24.3.4 from the Intel apt repo) cannot init VAAPI on
+# the Panther Lake iGPU, so production runs a derived image that swaps in the
+# modern kobuk-PPA driver (26.2.x) for H.264/HEVC decode. Without this layer,
+# hardware decode (preset-vaapi) fails even though the NPU detector works.
+VAAPI_TAG="${TAG}-vaapi"
+echo "==> Building $VAAPI_TAG (adds modern kobuk VAAPI driver)"
+docker buildx build \
+    --progress=plain \
+    -f docker/main/Dockerfile.vaapi \
+    -t "$VAAPI_TAG" \
+    .
+
 echo
-echo "Build complete: $TAG"
-echo "Install it in compose by setting image to $TAG (see compose/docker-compose.yml)."
+echo "Build complete:"
+echo "  $TAG        (NPU detector, Intel-repo media driver)"
+echo "  $VAAPI_TAG  (adds modern kobuk VAAPI driver for H.264/HEVC decode)"
+echo "Use $VAAPI_TAG for Panther Lake hosts that rely on hardware decode."
+echo "Install it in compose by setting image to the chosen tag (see compose/docker-compose.yml)."
