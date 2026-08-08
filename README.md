@@ -91,7 +91,7 @@ about Ubuntu, kernel, firmware, Level Zero, OpenVINO, and compiler versions.
 | NPU | NPU50xx, 50 INT8 TOPS |
 | Host OS | Ubuntu 24.04 (noble) |
 | Host kernel | as shipped with the validated Ubuntu 24.04 install (host loads `vpu_50xx` firmware) |
-| Frigate image | `frigate:0.17.2-ubuntu24-npu` |
+| Frigate image | `frigate:0.17.2-ubuntu24-npu-vaapi` (NPU detector + VAAPI decode) |
 | Frigate source | v0.17.2 / `3d4dd3ac4b00e7257bd3412608a783001d7d77ed` |
 | OpenVINO | 2026.2.1 |
 | level-zero loader | 1.28.2 |
@@ -276,6 +276,33 @@ The busy counter climbed roughly 480 ms of on-silicon compute during the 0.95s
 run, proving the accelerator did the work. The standalone compile proves the
 Intel/OpenVINO/model stack; correlating real forward passes with the kernel
 silicon counters proves the silicon actually computes them.
+
+### Verifying VAAPI decode in the `-vaapi` image
+
+The base NPU image cannot do VAAPI on Panther Lake (its bundled media driver,
+24.3.4 from the Intel apt repo, does not support the Xe media engine). The
+`-vaapi` image fixes that with the kobuk-PPA driver. The quick check is
+`vainfo` against the host iGPU inside the built image:
+
+```bash
+# swap TEST tag / image name for the one you built
+docker run --rm --device /dev/dri/renderD128:/dev/dri/renderD128 \
+  --group-add video frigate:0.17.2-ubuntu24-npu-vaapi vainfo
+```
+
+On the validated MS-03 build, `vainfo` reports the modern stack and full
+H.264/HEVC decode/encode profiles:
+
+```
+vainfo: VA-API version: 1.23 (libva 2.23.0)
+vainfo: Driver version: Intel iHD driver for Intel(R) Gen Graphics - 26.2.2 ()
+    VAProfileH264High               : VAEntrypointVLD / VAEntrypointEncSlice
+    VAProfileHEVCMain               : VAEntrypointVLD / VAEntrypointEncSlice
+    VAProfileHEVCMain10             : VAEntrypointVLD / VAEntrypointEncSlice
+```
+
+The driver version (26.2.2) matches what the production container runs, so a
+fresh `./build.sh` reproduces the working hardware-decode stack end to end.
 
 ---
 
