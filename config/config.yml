@@ -32,8 +32,21 @@ objects:
   track:
     - person
     - car
+    - bus
+    - bicycle
+    - motorcycle
     - dog
     - cat
+    - bird
+  filters:
+    person: {min_score: 0.35, min_area: 300}
+    car: {min_score: 0.35, min_area: 500}
+    bus: {min_score: 0.3, min_area: 600}
+    bicycle: {min_score: 0.3, min_area: 300}
+    motorcycle: {min_score: 0.3, min_area: 300}
+    dog: {min_score: 0.3, min_area: 300}
+    cat: {min_score: 0.3, min_area: 300}
+    bird: {min_score: 0.3, min_area: 200}
 
 record:
   enabled: true
@@ -55,5 +68,8 @@ cameras:
       enabled: true
       width: 1280
       height: 720
+    motion:
+      threshold: 35
+      contour_area: 15
     record:
       enabled: true

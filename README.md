@@ -306,6 +306,93 @@ on Ubuntu 24.04 with the Intel NPU stack:
 
 ---
 
+## Live view and detection tuning (demo findings)
+
+These are operational findings from running a live demo on the MS-03, covering
+how to feed virtual cameras from local files without copying video into the
+container, fix stuttering live view, and tune detection for real camera
+behavior. They sit on top of the NPU build above.
+
+### Streaming local footage as virtual cameras (no container copy)
+
+Instead of copying demo clips into `/media/frigate`, run a standalone `go2rtc`
+binary on the machine that holds the files and republish them over RTSP. Frigate
+then consumes each as a normal RTSP source. On the demo machine the working
+config is a `go2rtc.yaml` with `exec` ffmpeg sources that loop the file and copy
+the encoded H.264:
+
+```yaml
+streams:
+  cam1:
+    - exec:ffmpeg -re -stream_loop -1 -i cam1-60fps-nob.mp4 -c:v copy -an -f rtsp -rtsp_transport tcp {output}
+```
+
+Two transport details matter:
+
+- The standalone go2rtc exec template uses a **single brace** `{output}`. The
+  double-brace `{{output}}` form only applies inside Frigate, where template
+  substitution consumes one brace first. Using `{{output}}` in standalone
+  go2rtc causes `incorrect codec parameters` and a broken pipe.
+- Add `-bsf:v h264_mp4toannexb` and `-rtsp_transport tcp` so the RTSP output is
+  browser- and Frigate-safe.
+
+In Frigate, keep a `go2rtc.streams` entry per virtual camera and point the
+camera `ffmpeg` input back at the local relay
+(`rtsp://127.0.0.1:8554/camN`). That structure lets Frigate serve full-resolution
+MSE live view. Pointing the camera directly at the external stream instead drops
+live view to the low-resolution detect feed.
+
+### MSE jitter from B-frames
+
+Looping the original 4K files with `-c:v copy` produced stalling and jittery MSE
+playback because the sources had B-frames (`has_b_frames=2`). go2rtc's MSE
+segmenter reorders B-frames poorly. Fix it once with an offline transcode that
+strips B-frames, then loop the cleaned file with `-c:v copy` so ongoing CPU stays
+near zero:
+
+```bash
+ffmpeg -y -i IN.mp4 -c:v libx264 -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -an -preset fast OUT_nob.mp4
+```
+
+### Detection tuning for swaying cameras
+
+Real cameras sway slightly, so motion settings need to tolerate that. Working
+values are a motion `threshold` of 35 and `contour_area` of 15, plus per-object
+`min_score` and `min_area` filters:
+
+```yaml
+cameras:
+  cam1:
+    motion:
+      threshold: 35
+      contour_area: 15
+objects:
+  filters:
+    person: {min_score: 0.35, min_area: 300}
+    car:    {min_score: 0.35, min_area: 500}
+```
+
+Frigate tracks up to 80 COCO classes. The same YOLOv9 NPU model flags `person`,
+`car`, `bus`, `bicycle`, `motorcycle`, `dog`, `cat`, and `bird` with no extra
+model work - just add them to `objects.track` and let filters suppress the noisy
+ones. One gotcha: Frigate's labelmap labels COCO index 7 as `car`, but YOLOv9
+outputs `truck` there, so do not add a separate `truck` entry or detections
+double count.
+
+Events only persist when `record` is enabled on the camera. With `record:
+enabled: false` set globally, no events or clips appear even though detection
+runs.
+
+### Aerial footage below detection confidence
+
+Detection is content- and resolution-limited. Ground-level footage produced
+clean car detections at 0.58-0.74 confidence, while high-altitude aerial or
+drone shots showed objects at only 0.21-0.37 confidence and none at all on the
+highest shot, because the objects render as tiny specks. Lowering the filters
+does not reliably fix that. Treat it as a content limitation, not a config bug.
+
+---
+
 ## Source
 
 All of the knowledge encoded here came from building and running this on an
