@@ -14,5 +14,29 @@ tmp/
 scratch/
 *.inference.log
 npu-counters-*.txt
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Build / tooling output
+build/
+dist/
+*.log
