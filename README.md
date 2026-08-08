@@ -62,10 +62,19 @@ Frigate is MIT-licensed, so this repo vendors the **patched Docker build tree**
 | level-zero loader | 1.28.2 |
 | intel-driver-compiler-npu | 1.35.0 |
 | intel-level-zero-npu | 1.35.0 |
+| intel-media-va-driver (VAAPI layer) | 26.2.2 (kobuk PPA, `-vaapi` image) |
 
 **intel-fw-npu is intentionally NOT installed** in the image. The host kernel
 loads the working `vpu_50xx` firmware, and firmware does not belong inside a
 container.
+
+Frigate ships **two images**: `frigate:0.17.2-ubuntu24-npu` (NPU detector only)
+and `frigate:0.17.2-ubuntu24-npu-vaapi`. The `-vaapi` image layers a modern Intel
+media driver on top so the Panther Lake iGPU can do H.264/HEVC hardware decode
+(`preset-vaapi`). The base NPU image's bundled media driver (24.3.4 from the Intel
+apt repo) cannot init VAAPI on Panther Lake, so use the `-vaapi` image on hosts
+that rely on hardware decode. `build.sh` builds both; `compose/docker-compose.yml`
+uses the `-vaapi` image.
 
 ---
 
@@ -82,7 +91,7 @@ about Ubuntu, kernel, firmware, Level Zero, OpenVINO, and compiler versions.
 | NPU | NPU50xx, 50 INT8 TOPS |
 | Host OS | Ubuntu 24.04 (noble) |
 | Host kernel | as shipped with the validated Ubuntu 24.04 install (host loads `vpu_50xx` firmware) |
-| Frigate image | `frigate:0.17.2-ubuntu24-npu` |
+| Frigate image | `frigate:0.17.2-ubuntu24-npu-vaapi` (NPU detector + VAAPI decode) |
 | Frigate source | v0.17.2 / `3d4dd3ac4b00e7257bd3412608a783001d7d77ed` |
 | OpenVINO | 2026.2.1 |
 | level-zero loader | 1.28.2 |
@@ -95,8 +104,8 @@ ones pinned here; the recipe is validated only for the combination above.
 ## Build
 
 ```bash
-./build.sh                    # image tag frigate:0.17.2-ubuntu24-npu
-TAG=my/frigate:1.0 ./build.sh # custom tag
+./build.sh                    # builds frigate:0.17.2-ubuntu24-npu and -vaapi
+TAG=my/frigate:1.0 ./build.sh # custom base tag (derives -vaapi from it)
 ```
 
 `build.sh` clones `blakeblackshear/frigate` at tag `v0.17.2`, but the **full
@@ -111,6 +120,12 @@ checkout does not match it, so the build is pinned to the vendored build tree.
 It then overlays the vendored tree at `docker/main` onto the clone, writes the
 two gitignored version files, and runs `docker buildx build` against
 `docker/main/Dockerfile` with Ubuntu 24.04 bases.
+
+`build.sh` builds **two images**. First the base `$TAG` (NPU detector, Intel-repo
+media driver), then `$TAG-vaapi` from `docker/main/Dockerfile.vaapi`, which swaps
+in the modern kobuk-PPA Intel media driver for H.264/HEVC VAAPI decode on the
+Panther Lake iGPU. Use the `-vaapi` image on hosts that rely on hardware decode;
+`compose/docker-compose.yml` points at it.
 
 > Requires Docker with buildx. The build needs network access to GitHub, the
 > deadsnakes PPA, and the Intel repos.
@@ -262,6 +277,33 @@ run, proving the accelerator did the work. The standalone compile proves the
 Intel/OpenVINO/model stack; correlating real forward passes with the kernel
 silicon counters proves the silicon actually computes them.
 
+### Verifying VAAPI decode in the `-vaapi` image
+
+The base NPU image cannot do VAAPI on Panther Lake (its bundled media driver,
+24.3.4 from the Intel apt repo, does not support the Xe media engine). The
+`-vaapi` image fixes that with the kobuk-PPA driver. The quick check is
+`vainfo` against the host iGPU inside the built image:
+
+```bash
+# swap TEST tag / image name for the one you built
+docker run --rm --device /dev/dri/renderD128:/dev/dri/renderD128 \
+  --group-add video frigate:0.17.2-ubuntu24-npu-vaapi vainfo
+```
+
+On the validated MS-03 build, `vainfo` reports the modern stack and full
+H.264/HEVC decode/encode profiles:
+
+```
+vainfo: VA-API version: 1.23 (libva 2.23.0)
+vainfo: Driver version: Intel iHD driver for Intel(R) Gen Graphics - 26.2.2 ()
+    VAProfileH264High               : VAEntrypointVLD / VAEntrypointEncSlice
+    VAProfileHEVCMain               : VAEntrypointVLD / VAEntrypointEncSlice
+    VAProfileHEVCMain10             : VAEntrypointVLD / VAEntrypointEncSlice
+```
+
+The driver version (26.2.2) matches what the production container runs, so a
+fresh `./build.sh` reproduces the working hardware-decode stack end to end.
+
 ---
 
 ## What changed vs upstream
@@ -277,6 +319,14 @@ on Ubuntu 24.04 with the Intel NPU stack:
   Intel NPU tarball, the Level Zero `.deb`, and `get-pip.py`, and fail the
   build on a mismatch. This turns "pinned URL" into a supply-chain-verifiable
   download for the artifacts this change introduced.
+- `Dockerfile.vaapi` - a second, derived image layer (`-vaapi`) that replaces
+  the Intel-repo media driver with the modern kobuk-PPA
+  `intel-media-va-driver-non-free` (26.2.x) so the Panther Lake iGPU can do
+  H.264/HEVC VAAPI decode. The base NPU image's bundled media driver (24.3.4)
+  cannot init VAAPI on Panther Lake. `build.sh` builds this on top of the NPU
+  image; `compose/docker-compose.yml` uses the `-vaapi` image. The PPA key is
+  inlined because the base image's python3 (3.11) lacks `apt_pkg`, so
+  `add-apt-repository` breaks.
 
 ---
 
@@ -303,6 +353,98 @@ on Ubuntu 24.04 with the Intel NPU stack:
   and install the `.deb` files, but skip `intel-fw-npu`.
 - **The NPU cannot compile dynamic shapes**; convert models (e.g. with `ovc`)
   at a static input, or benchmark_app/compile will fail.
+- **VAAPI on Panther Lake needs a modern media driver.** The Intel apt repo's
+  `intel-media-va-driver-non-free` (24.3.4) cannot init VAAPI on the Xe iGPU.
+  Install the kobuk-PPA build (26.2.x) as a derived `-vaapi` image layer, and
+  drop the base image's leftover Intel GPU apt repo first (its key is removed at
+  build time, so apt fails with NO_PUBKEY at runtime). Validate with `vainfo`.
+
+---
+
+## Live view and detection tuning (demo findings)
+
+These are operational findings from running a live demo on the MS-03, covering
+how to feed virtual cameras from local files without copying video into the
+container, fix stuttering live view, and tune detection for real camera
+behavior. They sit on top of the NPU build above.
+
+### Streaming local footage as virtual cameras (no container copy)
+
+Instead of copying demo clips into `/media/frigate`, run a standalone `go2rtc`
+binary on the machine that holds the files and republish them over RTSP. Frigate
+then consumes each as a normal RTSP source. On the demo machine the working
+config is a `go2rtc.yaml` with `exec` ffmpeg sources that loop the file and copy
+the encoded H.264:
+
+```yaml
+streams:
+  cam1:
+    - exec:ffmpeg -re -stream_loop -1 -i cam1-60fps-nob.mp4 -c:v copy -an -f rtsp -rtsp_transport tcp {output}
+```
+
+Two transport details matter:
+
+- The standalone go2rtc exec template uses a **single brace** `{output}`. The
+  double-brace `{{output}}` form only applies inside Frigate, where template
+  substitution consumes one brace first. Using `{{output}}` in standalone
+  go2rtc causes `incorrect codec parameters` and a broken pipe.
+- Add `-bsf:v h264_mp4toannexb` and `-rtsp_transport tcp` so the RTSP output is
+  browser- and Frigate-safe.
+
+In Frigate, keep a `go2rtc.streams` entry per virtual camera and point the
+camera `ffmpeg` input back at the local relay
+(`rtsp://127.0.0.1:8554/camN`). That structure lets Frigate serve full-resolution
+MSE live view. Pointing the camera directly at the external stream instead drops
+live view to the low-resolution detect feed.
+
+### MSE jitter from B-frames
+
+Looping the original 4K files with `-c:v copy` produced stalling and jittery MSE
+playback because the sources had B-frames (`has_b_frames=2`). go2rtc's MSE
+segmenter reorders B-frames poorly. Fix it once with an offline transcode that
+strips B-frames, then loop the cleaned file with `-c:v copy` so ongoing CPU stays
+near zero:
+
+```bash
+ffmpeg -y -i IN.mp4 -c:v libx264 -profile:v high -bf 0 -g 30 -pix_fmt yuv420p -an -preset fast OUT_nob.mp4
+```
+
+### Detection tuning for swaying cameras
+
+Real cameras sway slightly, so motion settings need to tolerate that. Working
+values are a motion `threshold` of 35 and `contour_area` of 15, plus per-object
+`min_score` and `min_area` filters:
+
+```yaml
+cameras:
+  cam1:
+    motion:
+      threshold: 35
+      contour_area: 15
+objects:
+  filters:
+    person: {min_score: 0.35, min_area: 300}
+    car:    {min_score: 0.35, min_area: 500}
+```
+
+Frigate tracks up to 80 COCO classes. The same YOLOv9 NPU model flags `person`,
+`car`, `bus`, `bicycle`, `motorcycle`, `dog`, `cat`, and `bird` with no extra
+model work - just add them to `objects.track` and let filters suppress the noisy
+ones. One gotcha: Frigate's labelmap labels COCO index 7 as `car`, but YOLOv9
+outputs `truck` there, so do not add a separate `truck` entry or detections
+double count.
+
+Events only persist when `record` is enabled on the camera. With `record:
+enabled: false` set globally, no events or clips appear even though detection
+runs.
+
+### Aerial footage below detection confidence
+
+Detection is content- and resolution-limited. Ground-level footage produced
+clean car detections at 0.58-0.74 confidence, while high-altitude aerial or
+drone shots showed objects at only 0.21-0.37 confidence and none at all on the
+highest shot, because the objects render as tiny specks. Lowering the filters
+does not reliably fix that. Treat it as a content limitation, not a config bug.
 
 ---
 
