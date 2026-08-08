@@ -2,6 +2,20 @@
 
 set -euxo pipefail
 
+# Verify a downloaded file against a pinned SHA256 so the build fails on a
+# mismatch instead of silently installing a tampered or different artifact.
+verify_sha256() {
+    local file=$1 expected=$2
+    local actual
+    actual=$(sha256sum "$file" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        echo "ERROR: SHA256 mismatch for $file" >&2
+        echo "  expected: $expected" >&2
+        echo "  actual:   $actual" >&2
+        exit 1
+    fi
+}
+
 apt-get -qq update
 
 apt-get -qq install --no-install-recommends -y \
@@ -125,15 +139,20 @@ if [[ "${TARGETARCH}" == "amd64" ]]; then
     wget https://github.com/intel/intel-graphics-compiler/releases/download/v2.5.6/intel-igc-core-2_2.5.6+18417_amd64.deb
     # npu packages - Panther Lake (NPU50xx) validated stack on Ubuntu 24.04
     # Level Zero loader 1.28.2 (matches Intel v1.35 validated matrix)
-    wget https://github.com/oneapi-src/level-zero/releases/download/v1.28.2/level-zero_1.28.2%2Bu24.04_amd64.deb
+    LEVEL_ZERO_SHA256=df339abcc8872b3d30887b8845c62a9768db943debcdd96a900b573a02a12cae
+    wget -q -O level-zero_1.28.2_u24.04_amd64.deb "https://github.com/oneapi-src/level-zero/releases/download/v1.28.2/level-zero_1.28.2%2Bu24.04_amd64.deb"
+    verify_sha256 level-zero_1.28.2_u24.04_amd64.deb "$LEVEL_ZERO_SHA256"
 
     # Intel v1.35.0 distributes the NPU debs as a single ubuntu2404 tarball.
-    # Download and extract, then install only the compiler + level-zero-npu.
-    # intel-fw-npu is intentionally skipped: the host kernel already loads the
-    # working vpu_50xx firmware, and firmware does not belong in the image.
-    wget https://github.com/intel/linux-npu-driver/releases/download/v1.35.0/linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
-    tar -xzf linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
-    rm linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz
+    # Download and verify, then extract and install only the compiler +
+    # level-zero-npu. intel-fw-npu is intentionally skipped: the host kernel
+    # already loads the working vpu_50xx firmware, and firmware does not belong
+    # in the image.
+    NPU_TARBALL_SHA256=398343e53fdac6023ad0856ef88bb6011b1e12447a112be55e85e27ef7f96c66
+    wget -q -O linux-npu-driver.tar.gz "https://github.com/intel/linux-npu-driver/releases/download/v1.35.0/linux-npu-driver-v1.35.0.20260722-29947505341-ubuntu2404.tar.gz"
+    verify_sha256 linux-npu-driver.tar.gz "$NPU_TARBALL_SHA256"
+    tar -xzf linux-npu-driver.tar.gz
+    rm linux-npu-driver.tar.gz
 
     # Install every deb downloaded above (GPU compute + level-zero loader + NPU
     # compiler/driver) except intel-fw-npu, preserving upstream GPU runtime.

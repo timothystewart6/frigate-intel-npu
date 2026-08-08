@@ -1,23 +1,52 @@
-# Frigate on the Intel NPU (Ubuntu 24.04 + OpenVINO 2026.2.1)
+# Frigate 0.17.2 on the Intel NPU (Ubuntu 24.04 + OpenVINO 2026.2.1)
 
 Build and run Frigate's OpenVINO object detector on the **Panther Lake NPU**
 (tested on a MINISFORUM MS-03-S386H, Intel Core Ultra 9 386H / NPU50xx).
 
-The stock `ghcr.io/blakeblackshear/frigate` image bundles an OpenVINO and
-Intel userspace too old to drive the NPU50xx, so it only sees the CPU and GPU.
-This repo is the recipe that rebuilds Frigate on Ubuntu 24.04 with the newer
-Intel NPU stack so `device: NPU` actually works.
+The **stock Frigate 0.17.2** image (`ghcr.io/blakeblackshear/frigate` at the
+0.17.2 tag) bundles an OpenVINO and Intel userspace too old to drive the
+NPU50xx, so it only sees the CPU and GPU. This repo is the recipe that rebuilds
+Frigate 0.17.2 on Ubuntu 24.04 with the newer Intel NPU stack so
+`device: NPU` actually works.
+
+> This README is written against **Frigate 0.17.2** specifically. The stock
+> image's bundled Intel stack is exactly what made `device: NPU` fail, so once
+> Frigate updates its bundled OpenVINO/Intel dependencies in a later release,
+> parts of this advice will go stale. Pin an explicit image version rather than
+> relying on a moving tag.
+
+### Scope: this is a rebuild, not a fork
+
+This is **not a fork of Frigate** and does **not change Frigate's detector
+implementation**. It rebuilds Frigate 0.17.2 on an Ubuntu 24.04 userspace and
+updates the Intel/OpenVINO dependencies required for the Panther Lake NPU50xx
+tested here.
+
+### Upstream status: prefer the official image when you can
+
+**Before building this image, check whether a newer official Frigate release
+already includes a Panther Lake-compatible Intel NPU stack.** If it does,
+prefer the official image. Frigate already supports Intel NPUs and recommends
+NPU object detection on Core Ultra systems, so the goal is to stop needing this
+custom image once upstream catches up.
+
+### Architecture
+
+**This image recipe currently targets `linux/amd64`.** The Intel packages and
+the MS-03 target make that implicit, but it should be explicit: ARM64 has not
+been tested and is not supported by this recipe.
 
 Frigate is MIT-licensed, so this repo vendors the **patched Docker build tree**
 (`docker/`) so you can rebuild the image yourself, exactly as we did. It ships:
 
 - `docker/main/` - upstream v0.17.2 Frigate build tree with the NPU/Ubuntu 24.04
-  patches already applied (Frigate is MIT; see LICENSE for attribution)
-- `patches/` - the raw diffs behind those changes, as reference
-- `build.sh` - clones official Frigate at a pinned tag, overlays our `docker/main`
+  changes applied (Frigate is MIT; see LICENSE for attribution)
+- `build.sh` - clones official Frigate at a pinned commit, overlays our `docker/main`
   over the clone, generates the version files, and builds the image
 - `compose/docker-compose.yml` - device mapping for the GPU + NPU
 - `config/config.yml` - the NPU detector config
+- `scripts/verify-npu.py` - the authoritative on-NPU checklist, baked into the
+  image as `verify-frigate-npu`
 - `README.md` - you are here
 
 ---
@@ -40,6 +69,29 @@ container.
 
 ---
 
+## Tested configuration
+
+This is the exact host environment the recipe was validated on, not a claim
+about minimum requirements. Intel's validated NPU combinations are specific
+about Ubuntu, kernel, firmware, Level Zero, OpenVINO, and compiler versions.
+
+| Item | Value |
+| --- | --- |
+| Host | MINISFORUM MS-03 (MS-03-S386H) |
+| CPU | Intel Core Ultra 9 386H (Panther Lake) |
+| NPU | NPU50xx, 50 INT8 TOPS |
+| Host OS | Ubuntu 24.04 (noble) |
+| Host kernel | as shipped with the validated Ubuntu 24.04 install (host loads `vpu_50xx` firmware) |
+| Frigate image | `frigate:0.17.2-ubuntu24-npu` |
+| Frigate source | v0.17.2 / `3d4dd3ac4b00e7257bd3412608a783001d7d77ed` |
+| OpenVINO | 2026.2.1 |
+| level-zero loader | 1.28.2 |
+| intel-level-zero-npu | 1.35.0 |
+| NPU device node | `/dev/accel/accel0` |
+
+If your values differ, you may need different driver/OpenVINO versions than the
+ones pinned here; the recipe is validated only for the combination above.
+
 ## Build
 
 ```bash
@@ -47,10 +99,18 @@ container.
 TAG=my/frigate:1.0 ./build.sh # custom tag
 ```
 
-`build.sh` clones `blakeblackshear/frigate` at `v0.17.2` (commit
-`3d4dd3ac4`), overlays the vendored patched build tree at `docker/main` onto
-the clone, writes the two gitignored version files, and runs
-`docker buildx build` against `docker/main/Dockerfile` with Ubuntu 24.04 bases.
+`build.sh` clones `blakeblackshear/frigate` at tag `v0.17.2`, but the **full
+commit SHA is authoritative** for reproducibility:
+
+```
+FRIGATE_COMMIT=3d4dd3ac4b00e7257bd3412608a783001d7d77ed
+```
+
+The script checks the clone out at that exact commit and **fails** if the
+checkout does not match it, so the build is pinned to the vendored build tree.
+It then overlays the vendored tree at `docker/main` onto the clone, writes the
+two gitignored version files, and runs `docker buildx build` against
+`docker/main/Dockerfile` with Ubuntu 24.04 bases.
 
 > Requires Docker with buildx. The build needs network access to GitHub, the
 > deadsnakes PPA, and the Intel repos.
@@ -70,10 +130,14 @@ docker compose up -d
 ### Model note
 
 The example config points the detector at `/openvino-model/yolov9t.xml`
-(YOLOv9-tiny), mounted read-only from `./model`. Use the `yolov9t.xml` +
-`yolov9t.bin` OpenVINO IR pair, or point `model_path` at your own IR. It must
-be converted at a **static square input** (e.g. 640x640) - the NPU cannot
-compile dynamic shapes.
+(YOLOv9-tiny), mounted read-only from `./model`. The included example was
+validated with the supplied YOLOv9-tiny OpenVINO IR at a **static 640x640
+input**. Other OpenVINO IR models may work but are **not validated by this
+recipe**. Frigate officially lists YOLOv9 as recommended for Intel GPU/NPU
+detection, so the choice is sound.
+
+Any IR you use must be converted at a **static square input** (e.g. 640x640):
+the NPU cannot compile dynamic shapes.
 
 ---
 
@@ -106,33 +170,113 @@ These two are silent and easy to trip over:
 
 ### Verifying it's really on the NPU
 
-The tell that the detector is on the NPU (and not silently on CPU) is the
-absence of this log line:
+The stock Frigate image can't drive the Panther Lake NPU50xx, so this custom
+image exists to fix the whole stack. The only way to be sure the detector is
+really on the NPU is to test the stack, not trust logs or process names (a
+silent CPU fallback does not produce the CPU warning line, so its absence
+proves nothing).
+
+The authoritative check is the baked-in verification script
+`verify-frigate-npu`. If your image was built with `build.sh`, it ships at
+`/usr/local/bin/verify-frigate-npu` and compiles the actual model for the NPU
+inside the container using the image's own OpenVINO stack:
+
+```bash
+docker exec frigate verify-frigate-npu
+```
+
+Expected output:
 
 ```
-frigate.detectors WARNING : CPU detectors are not recommended...
+OpenVINO: 2026.2.1
+Available devices: ['CPU', 'NPU']
+Loading model: /openvino-model/yolov9t.xml
+Model input/output shapes:
+  input  'images': [1,3,640,640] (static=True)
+  output 'output0': [1,84,8400] (static=True)
+Compiling model for NPU...
+Execution devices: ['NPU']
+Checking Frigate detector inference metric...
+Frigate detector inference metric is active.
+
+SUCCESS: Model is static, compiles for NPU, is placed on the NPU, and the
+Frigate detector is active.
 ```
 
-`docker exec frigate ps aux | grep detector` should show a
-`frigate.detector:openvino` process, and `ls /dev/accel` inside the container
-should list `accel0`.
+This is the strongest single check because it verifies the entire stack: the
+OpenVINO Python package, the NPU plugin, the Level Zero loader, the Intel
+driver, device passthrough, model compatibility with the NPU, static input
+shapes, and that Frigate's detector is actively reporting inference time on the
+`frigate_detector_inference_speed_seconds` metric. It does not rely on logs or
+process names.
+
+If you'd rather run the source directly (e.g. against a container built before
+the script was baked in), the same logic lives at `scripts/verify-npu.py`:
+
+```bash
+docker exec frigate python3 -c "$(cat scripts/verify-npu.py)"
+```
+
+The evidence ladder, weakest to strongest:
+
+| Check | What it confirms |
+| --- | --- |
+| `/dev/accel/accel0` exists | device was passed into the container |
+| `NPU in core.available_devices` | OpenVINO stack can see the NPU |
+| `compile_model(model, "NPU")` succeeds | model is compatible with the NPU |
+| `execution_devices == ['NPU']` | compiled graph is placed on the NPU |
+| all model shapes static | the NPU can compile them (NPU needs static shapes) |
+| `frigate_detector_inference_speed_seconds` exports | Frigate's detector is alive and reporting |
+| real inference + NPU silicon busy counter climbs | the silicon actually computes it |
+
+The last row is the definitive one. It runs real forward passes and correlates
+them with the kernel driver's hardware counters, which OpenVINO cannot fake.
+
+This distinction matters because the whole reason this repo exists is that
+"the device exists" was not enough. `verify-frigate-npu` proves the custom
+image fixes the entire stack, not merely device passthrough.
+
+For reference, the weaker log-based signals are:
+- The absence of `frigate.detectors WARNING : CPU detectors are not
+  recommended...` (a silent CPU fallback would not be caught here alone).
+- `docker exec frigate ps aux | grep detector` shows a
+  `frigate.detector:openvino` process.
+
+#### Definitive verification run (2026-08-07)
+
+Ran 200 forward passes through the production-compiled NPU graph inside the
+live `frigate` container (image `frigate:0.17.2-ubuntu24-npu`, the exact image
+production runs) while sampling the host NPU silicon counters.
+
+NPU silicon counters from `/sys/class/accel/accel0/device`
+(intel_npu kernel driver, not OpenVINO):
+
+| Counter | Before | After |
+| --- | --- | --- |
+| `npu_busy_time_us` | 118,774 us | 599,210 us |
+| `npu_memory_utilization` | 89,669,632 bytes | 89,669,632 bytes |
+| `npu_current_frequency_mhz` | - | 950 |
+
+The busy counter climbed roughly 480 ms of on-silicon compute during the 0.95s
+run, proving the accelerator did the work. The standalone compile proves the
+Intel/OpenVINO/model stack; correlating real forward passes with the kernel
+silicon counters proves the silicon actually computes them.
 
 ---
 
-## What each patch does
+## What changed vs upstream
 
-The files under `patches/` are the raw diffs behind the vendored build tree.
-The same changes are already applied to the files in `docker/main/`, so you
-don't need to apply them yourself; keep them here as reference for what was
-changed relative to upstream v0.17.2.
+The build tree in `docker/main/` is upstream v0.17.2 with these changes to run
+on Ubuntu 24.04 with the Intel NPU stack:
 
-| Patch | Why |
-| --- | --- |
-| `Dockerfile.patch` | add deadsnakes PPA + `software-properties-common`, `python3.11-venv`/`distutils`; add `--ignore-installed` to the two get-pip calls and the wheels `pip3 install`. |
-| `install_deps.sh.patch` | move the `update-alternatives` python3.11 bind to the end; add deadsnakes for Python 3.11; switch the Intel repo from jammy to noble; drop Debian-only `i965-va-driver-shaders`; swap the old level-zero 1.21.9 / NPU 1.17.0 debs for the v1.35.0 tarball install. |
-| `build_nginx.sh.patch` | enable `deb-src` on the Ubuntu `ubuntu.sources` file (not just Debian's `debian.sources`). |
-| `build_sqlite_vec.sh.patch` | same deb-src fix for the sqlite-vec build. |
-| `requirements-wheels.txt.patch` | bump `openvino` from `2025.3.*` to `2026.2.1`. |
+- `Dockerfile` - add deadsnakes PPA + `software-properties-common`, `python3.11-venv`/`distutils`; add `--ignore-installed` to the two get-pip calls and the wheels `pip3 install`.
+- `install_deps.sh` - move the `update-alternatives` python3.11 bind to the end; add deadsnakes for Python 3.11; switch the Intel repo from jammy to noble; drop Debian-only `i965-va-driver-shaders`; swap the old level-zero 1.21.9 / NPU 1.17.0 debs for the v1.35.0 tarball install.
+- `build_nginx.sh` / `build_sqlite_vec.sh` - enable `deb-src` on the Ubuntu `ubuntu.sources` file (not just Debian's `debian.sources`).
+- `requirements-wheels.txt` - bump `openvino` from `2025.3.*` to `2026.2.1`.
+- `Dockerfile` / `install_deps.sh` - verify SHA256 hashes on the downloaded
+  Intel NPU tarball, the Level Zero `.deb`, and `get-pip.py`, and fail the
+  build on a mismatch. This turns "pinned URL" into a supply-chain-verifiable
+  download for the artifacts this change introduced.
 
 ---
 
@@ -166,6 +310,7 @@ changed relative to upstream v0.17.2.
 
 All of the knowledge encoded here came from building and running this on an
 MS-03. The authoritative build ran against
-[`blakeblackshear/frigate`](https://github.com/blakeblackshear/frigate) at
-`v0.17.2` / `3d4dd3ac4`. Frigate is MIT-licensed; Intel drivers and OpenVINO
-are under their respective Intel licenses.
+[`blakeblackshear/frigate`](https://github.com/blakeblackshear/frigate) at tag
+`v0.17.2`, pinned to commit
+`3d4dd3ac4b00e7257bd3412608a783001d7d77ed`. Frigate is MIT-licensed; Intel
+drivers and OpenVINO are under their respective Intel licenses.

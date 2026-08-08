@@ -7,3 +7,12 @@ model/
 # example at config/config.yml but ignore anything else that appears there.
 config/*
 !config/config.yml
+
+# Scratch / verification artifacts (checksum downloads, inference logs, NPU
+# counter snapshots, and any other locally generated output).
+tmp/
+scratch/
+*.inference.log
+npu-counters-*.txt
+__pycache__/
+*.pyc

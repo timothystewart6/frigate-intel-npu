@@ -9,8 +9,17 @@
 #   /dev/dri/renderD128 - Intel integrated GPU (Xe / Quick Sync) for VAAPI decode
 #   /dev/accel          - the Intel NPU for OpenVINO object detection
 #
-# group_add "993" must match the render group gid on your host (check with
-# `getent group render`). Adjust if yours differs.
+# group_add values ("44" video, "993" render) are what this was validated with.
+# Do NOT assume these are universal. On a different host discover the local
+# GIDs and adjust:
+#
+#   getent group video            # e.g. video:x:44:
+#   getent group render           # e.g. render:x:993:
+#   stat -c '%g %n' /dev/dri/renderD128 /dev/accel/accel0
+#
+# The requirement is device access, not a specific GID number. This recipe does
+# NOT use privileged: true; device passthrough plus the video/render groups is
+# enough for the NPU and GPU.
 #
 # Adjust the model volume to point at your OpenVINO IR (.xml + .bin).
 # Start with:  docker compose up -d
@@ -18,7 +27,6 @@
 services:
   frigate:
     container_name: frigate
-    privileged: true
     restart: unless-stopped
     stop_grace_period: 30s
     image: frigate:0.17.2-ubuntu24-npu
