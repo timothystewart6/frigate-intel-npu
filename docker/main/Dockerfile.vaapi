@@ -11,7 +11,8 @@
 #
 # The PPA key is inlined rather than using add-apt-repository because the base
 # image points python3 at 3.11 without apt_pkg, which breaks add-apt-repository.
-FROM frigate:0.17.2-ubuntu24-npu
+ARG BASE_IMAGE=frigate:0.17.2-ubuntu24-npu
+FROM ${BASE_IMAGE}
 
 # The base NPU image also left a broken Intel GPU apt repo configured. Its key
 # is removed at build time, so leaving it in place makes apt fail with NO_PUBKEY

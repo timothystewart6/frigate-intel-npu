@@ -81,6 +81,7 @@ VAAPI_TAG="${TAG}-vaapi"
 echo "==> Building $VAAPI_TAG (adds modern kobuk VAAPI driver)"
 docker buildx build \
     --progress=plain \
+    --build-arg BASE_IMAGE="$TAG" \
     -f docker/main/Dockerfile.vaapi \
     -t "$VAAPI_TAG" \
     .
