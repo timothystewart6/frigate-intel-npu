@@ -2,16 +2,23 @@
 #
 # Built from ../build.sh which produces two images:
 #   frigate:0.17.2-ubuntu24-npu        - NPU detector, Intel-repo media driver
-#   frigate:0.17.2-ubuntu24-npu-vaapi  - adds the modern kobuk VAAPI driver for
-#                                        H.264/HEVC hardware decode on Panther Lake
+#   frigate:0.17.2-ubuntu24-npu-vaapi  - adds the modern kobuk VAAPI driver +
+#                                        GPU compute runtime for H.264/HEVC
+#                                        hardware decode AND OpenVINO GPU
+#                                        detection on Panther Lake
 #
 # Use the -vaapi image: the base NPU image's bundled Intel media driver cannot
-# init VAAPI on the Panther Lake iGPU, so hardware decode (preset-vaapi) fails
-# without the kobuk layer. The stock ghcr.io/blakeblackshear/frigate image
-# cannot drive the NPU50xx, so do NOT use it for NPU detection.
+# init VAAPI on the Panther Lake iGPU, and its GPU compute runtime cannot drive
+# the newer xe/Panther Lake GPU, so hardware decode (preset-vaapi) and GPU
+# detection (device: GPU) both fail without the kobuk layer. The stock
+# ghcr.io/blakeblackshear/frigate image cannot drive the NPU50xx, so do NOT use
+# it for NPU detection.
 #
 # Hardware exposed to the container:
-#   /dev/dri/renderD128 - Intel integrated GPU (Xe / Quick Sync) for VAAPI decode
+#   /dev/dri/card0     - Intel integrated GPU (Xe) DRM master/control. REQUIRED
+#                        for OpenVINO GPU compute (Level Zero/OpenCL).
+#   /dev/dri/renderD128 - Intel integrated GPU (Xe / Quick Sync) for VAAPI
+#                        decode and render. GPU compute uses it alongside card0.
 #   /dev/accel          - the Intel NPU for OpenVINO object detection
 #
 # group_add values ("44" video, "993" render) are what this was validated with.
@@ -40,6 +47,7 @@ services:
       - "44"
       - "993"
     devices:
+      - /dev/dri/card0:/dev/dri/card0
       - /dev/dri/renderD128:/dev/dri/renderD128
       - /dev/accel:/dev/accel
     volumes:
