@@ -34,8 +34,16 @@ tested here.
 **Before building this image, check whether a newer official Frigate release
 already includes a Panther Lake-compatible Intel NPU stack.** If it does,
 prefer the official image. Frigate already supports Intel NPUs and recommends
-NPU object detection on Core Ultra systems, so the goal is to stop needing this
-custom image once upstream catches up.
+NPU object detection on Core Ultra systems (the [Frigate OpenVINO detector
+docs](https://docs.frigate.video/configuration/object_detectors/#openvino-detector)
+state the OpenVINO detector runs "on AMD and Intel CPUs, Intel GPUs and Intel
+NPUs", and recommend "NPU + GPU Systems... use NPU for object detection"),
+so the goal is to stop needing this custom image once upstream catches up.
+
+Note the distinction: Frigate's **software** supports Intel NPUs today, but the
+**0.17.2 image** vendors an OpenVINO/Intel userspace too old to drive the
+Panther Lake NPU50xx, which is exactly what this repo rebuilds. A newer official
+image with a current NPU stack removes the need for this recipe.
 
 ### Architecture
 
