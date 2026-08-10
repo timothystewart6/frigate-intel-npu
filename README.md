@@ -499,6 +499,81 @@ Measurements came from:
 - Intel GPU/NPU telemetry
 - Workbench Plug 1 smart plug wall power
 
+### The compose file used for the runs
+
+The three engine variants (CPU, GPU, NPU) did **not** use three different
+compose files. The exact same compose file was in place for every run - the
+only thing that changed between engine runs was the `detectors.openvino.device`
+line in the Frigate config, which the harness rewrote and then recreated the
+container around (`docker compose up -d --force-recreate`).
+
+The compose file used for all three runs was:
+
+```yaml
+services:
+  frigate:
+    container_name: frigate
+    restart: unless-stopped
+    stop_grace_period: 30s
+    image: frigate:0.17.2-ubuntu24-npu-vaapi-gpu
+    shm_size: "512mb"
+    group_add:
+      - "44"   # video
+      - "993"  # render
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128
+      - /dev/dri/card0:/dev/dri/card0
+      - /dev/accel:/dev/accel
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /opt/stacks/frigate/config:/config
+      - /opt/stacks/frigate/media:/media/frigate
+      - /opt/stacks/frigate/model:/openvino-model:ro
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+    ports:
+      - "8971:8971"
+      - "8554:8554"
+      - "8555:8555/tcp"
+      - "8555:8555/udp"
+    environment:
+      FRIGATE_RTSP_PASSWORD: "password"
+      GO2RTC_ALLOW_ARBITRARY_EXEC: "true"
+```
+
+There is no `privileged: true`. Device passthrough plus the `video`/`render`
+group memberships is enough for both the NPU and VAAPI/GPU paths.
+
+So when comparing the three runs, the only variable that changed was the
+detector device. The relevant config lines per run were:
+
+```yaml
+# CPU run
+detectors:
+  openvino:
+    type: openvino
+    device: CPU
+
+# GPU run
+detectors:
+  openvino:
+    type: openvino
+    device: GPU
+
+# NPU run
+detectors:
+  openvino:
+    type: openvino
+    device: NPU
+```
+
+Everything else in the config - the four camera blocks (`cam1`-`cam4`),
+`preset-vaapi` hardware decode, the YOLOv9-tiny model at `/openvino-model/
+yolov9t.xml`, the object filters, and the motion/record settings - was identical
+across all three engines.
+
 ---
 
 ## Frigate CPU vs GPU vs NPU
