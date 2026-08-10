@@ -1,13 +1,19 @@
-# Derived Frigate image: adds a modern Intel media/VAAPI driver that supports
-# the Panther Lake (Xe) iGPU. Build this on top of the base NPU image built by
-# build.sh, exactly as build.sh does, so the finished image can drive both the
-# NPU detector and VAAPI decode.
+# Derived Frigate image: adds a modern Intel media/VAAPI driver AND the modern
+# GPU compute runtime that support the Panther Lake (Xe) iGPU. Build this on
+# top of the base NPU image built by build.sh, exactly as build.sh does, so the
+# finished image can drive the NPU detector, VAAPI decode, AND OpenVINO GPU
+# compute (detectors.openvino.device: GPU).
 #
 # The base frigate:0.17.2-ubuntu24-npu image bundles intel-media-va-driver
 # 24.3.4 (from the Intel apt repo), which fails to init VAAPI on the Panther
-# Lake iGPU because the driver does not support the Xe media engine. Intel
-# publishes a modern driver through the kobuk-team PPA (26.2.x here) that does
-# support Panther Lake. Validated with vainfo: full H264/HEVC decode.
+# Lake iGPU because the driver does not support the Xe media engine, and an old
+# GPU compute runtime (level-zero-gpu 1.6, IGC 2.5.6, opencl-icd 24.52 from
+# GitHub debs) that cannot drive the newer xe/Panther Lake GPU either. Intel
+# publishes a modern driver + compute runtime through the kobuk-team PPA that
+# do support Panther Lake. We install the modern media driver (26.2.x) and swap
+# the old compute runtime for the modern kobuk set (26.22.38646 / libze-intel-
+# gpu1 / libigc2 2.36.5) so OpenVINO GPU inference works. Validated with vainfo
+# (full H264/HEVC decode) and OpenVINO compile to GPU.
 #
 # The PPA key is inlined rather than using add-apt-repository because the base
 # image points python3 at 3.11 without apt_pkg, which breaks add-apt-repository.
@@ -65,3 +71,35 @@ RUN apt-get -qq update \
         vainfo \
     && apt-get clean autoclean -y \
     && rm -rf /var/lib/apt/lists/*
+
+# The base NPU image's GPU compute runtime (level-zero-gpu 1.6, IGC 2.5.6,
+# opencl-icd 24.52 - Jan 2025 GitHub debs) predates support for the newer
+# xe/Panther Lake GPU, so OpenVINO's GPU plugin fails to compile and Level Zero
+# cannot enumerate the iGPU. Purge that old runtime and install the modern
+# kobuk-PPA compute set (the source added above). GPU compute needs card0 +
+# renderD128 passed into the container; VAAPI only needs renderD128.
+RUN apt-get -qq update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -qq -y purge \
+        intel-igc-core \
+        intel-igc-core-2 \
+        intel-igc-opencl \
+        intel-igc-opencl-2 \
+        intel-level-zero-gpu \
+        intel-level-zero-gpu-legacy1 \
+        intel-opencl-icd \
+        intel-opencl-icd-legacy1 \
+        level-zero \
+    && DEBIAN_FRONTEND=noninteractive apt-get -qq -y autoremove \
+    && apt-get -qq update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -qq -y install --no-install-recommends \
+        intel-opencl-icd \
+        libze-intel-gpu1 \
+        libze1 \
+        libigc2 \
+        libigdgmm12 \
+        ocl-icd-libopencl1 \
+    && apt-get clean autoclean -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Register the new Level Zero / OpenCL libraries.
+RUN ldconfig

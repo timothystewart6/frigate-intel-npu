@@ -9,6 +9,13 @@ NPU50xx, so it only sees the CPU and GPU. This repo is the recipe that rebuilds
 Frigate 0.17.2 on Ubuntu 24.04 with the newer Intel NPU stack so
 `device: NPU` actually works.
 
+The same image recipe also fixes **GPU compute**. The base image's bundled GPU
+runtime (level-zero 1.6, IGC 2.5.6, opencl-icd 24.52 from Jan 2025 GitHub debs)
+is newer-generation than a stock Panther Lake host, so OpenVINO cannot drive
+`device: GPU` with it. The `-vaapi` image swaps in the modern kobuk-PPA compute
+runtime (26.22.38646 / libze-intel-gpu1 / libigc2 2.36.5) plus `/dev/dri/card0`
+passthrough, so both NPU and GPU detection work.
+
 > This README is written against **Frigate 0.17.2** specifically. The stock
 > image's bundled Intel stack is exactly what made `device: NPU` fail, so once
 > Frigate updates its bundled OpenVINO/Intel dependencies in a later release,
@@ -43,10 +50,11 @@ Frigate is MIT-licensed, so this repo vendors the **patched Docker build tree**
   changes applied (Frigate is MIT; see LICENSE for attribution)
 - `build.sh` - clones official Frigate at a pinned commit, overlays our `docker/main`
   over the clone, generates the version files, and builds the image
-- `compose/docker-compose.yml` - device mapping for the GPU + NPU
+- `compose/docker-compose.yml` - device mapping for the NPU + GPU (incl. `card0`)
 - `config/config.yml` - the NPU detector config
 - `scripts/verify-npu.py` - the authoritative on-NPU checklist, baked into the
   image as `verify-frigate-npu`
+- `scripts/verify-gpu.py` - the on-GPU checklist, baked in as `verify-frigate-gpu`
 - `README.md` - you are here
 
 ---
@@ -69,12 +77,14 @@ loads the working `vpu_50xx` firmware, and firmware does not belong inside a
 container.
 
 Frigate ships **two images**: `frigate:0.17.2-ubuntu24-npu` (NPU detector only)
-and `frigate:0.17.2-ubuntu24-npu-vaapi`. The `-vaapi` image layers a modern Intel
-media driver on top so the Panther Lake iGPU can do H.264/HEVC hardware decode
-(`preset-vaapi`). The base NPU image's bundled media driver (24.3.4 from the Intel
-apt repo) cannot init VAAPI on Panther Lake, so use the `-vaapi` image on hosts
-that rely on hardware decode. `build.sh` builds both; `compose/docker-compose.yml`
-uses the `-vaapi` image.
+and `frigate:0.17.2-ubuntu24-npu-vaapi`. The `-vaapi` image layers the modern
+kobuk-PPA media driver **and GPU compute runtime** on top so the Panther Lake
+iGPU can do H.264/HEVC hardware decode (`preset-vaapi`) and OpenVINO GPU
+detection (`detectors.openvino.device: GPU`). The base NPU image's bundled media
+driver (24.3.4 from the Intel apt repo) cannot init VAAPI on Panther Lake and
+its GPU compute runtime cannot drive the newer xe GPU, so use the `-vaapi` image
+for hardware decode and/or GPU detection. `build.sh` builds both;
+`compose/docker-compose.yml` uses the `-vaapi` image.
 
 ---
 
@@ -91,12 +101,14 @@ about Ubuntu, kernel, firmware, Level Zero, OpenVINO, and compiler versions.
 | NPU | NPU50xx, 50 INT8 TOPS |
 | Host OS | Ubuntu 24.04 (noble) |
 | Host kernel | as shipped with the validated Ubuntu 24.04 install (host loads `vpu_50xx` firmware) |
-| Frigate image | `frigate:0.17.2-ubuntu24-npu-vaapi` (NPU detector + VAAPI decode) |
+| Frigate image | `frigate:0.17.2-ubuntu24-npu-vaapi` (NPU detector + VAAPI decode + GPU compute) |
 | Frigate source | v0.17.2 / `3d4dd3ac4b00e7257bd3412608a783001d7d77ed` |
 | OpenVINO | 2026.2.1 |
-| level-zero loader | 1.28.2 |
+| level-zero loader | 1.28.6 (kobuk PPA, `-vaapi` image) |
 | intel-level-zero-npu | 1.35.0 |
+| GPU compute runtime | intel-opencl-icd 26.22.38646 / libze-intel-gpu1 / libigc2 2.36.5 (kobuk PPA, `-vaapi` image) |
 | NPU device node | `/dev/accel/accel0` |
+| GPU device nodes | `/dev/dri/card0` + `/dev/dri/renderD128` |
 
 If your values differ, you may need different driver/OpenVINO versions than the
 ones pinned here; the recipe is validated only for the combination above.
@@ -152,7 +164,7 @@ recipe**. Frigate officially lists YOLOv9 as recommended for Intel GPU/NPU
 detection, so the choice is sound.
 
 Any IR you use must be converted at a **static square input** (e.g. 640x640):
-the NPU cannot compile dynamic shapes.
+the NPU and the Intel GPU path cannot compile dynamic shapes.
 
 ---
 
@@ -304,6 +316,57 @@ vainfo: Driver version: Intel iHD driver for Intel(R) Gen Graphics - 26.2.2 ()
 The driver version (26.2.2) matches what the production container runs, so a
 fresh `./build.sh` reproduces the working hardware-decode stack end to end.
 
+### Verifying it's really on the GPU
+
+The base NPU image cannot do GPU compute on Panther Lake either (its bundled
+runtime, 24.52/IGC 2.5.6 from Jan 2025 GitHub debs, predates the newer xe
+driver). The `-vaapi` image fixes that with the modern kobuk-PPA compute
+runtime. The authoritative check is the baked-in `verify-frigate-gpu`, which
+compiles the actual mounted model for the GPU inside the container:
+
+```bash
+docker exec frigate verify-frigate-gpu
+```
+
+Expected output (note OpenVINO now lists `GPU` in addition to NPU):
+
+```
+OpenVINO: 2026.2.1
+Available devices: ['CPU', 'GPU', 'NPU']
+Loading model: /openvino-model/yolov9t.xml
+Model input/output shapes:
+  input  'images': [1,3,640,640] (static=True)
+  output 'output0': [1,84,8400] (static=True)
+Compiling model for GPU...
+Execution devices: ['GPU.0']
+Checking Frigate detector inference metric...
+Frigate detector inference metric is active.
+
+SUCCESS: Model is static, compiles for GPU, is placed on the GPU, and the
+Frigate detector is active.
+```
+
+GPU compute needs both `/dev/dri/card0` and `/dev/dri/renderD128` passed into
+the container (VAAPI decode needs only `renderD128`), so a compose that runs
+fine for hardware decode can still be missing `card0` and fail here. The
+`-vaapi` example compose in this repo passes both.
+
+To actually run detection on the GPU, set the detector device to `GPU`:
+
+```yaml
+detectors:
+  openvino:
+    type: openvino
+    device: GPU
+    model_path: /openvino-model/yolov9t.xml
+```
+
+On the MS-03 the GPU and NPU deliver near-identical detection throughput
+(~80-90 FPS on 4 cams with YOLOv9-tiny at 640x640), but the NPU draws roughly
+11W less at the wall for the same work, so NPU remains the most power-efficient
+accelerator on always-on hosts. GPU is a valid fallback when the NPU workload
+exceeds capacity.
+
 ---
 
 ## What changed vs upstream
@@ -322,11 +385,19 @@ on Ubuntu 24.04 with the Intel NPU stack:
 - `Dockerfile.vaapi` - a second, derived image layer (`-vaapi`) that replaces
   the Intel-repo media driver with the modern kobuk-PPA
   `intel-media-va-driver-non-free` (26.2.x) so the Panther Lake iGPU can do
-  H.264/HEVC VAAPI decode. The base NPU image's bundled media driver (24.3.4)
-  cannot init VAAPI on Panther Lake. `build.sh` builds this on top of the NPU
-  image; `compose/docker-compose.yml` uses the `-vaapi` image. The PPA key is
-  inlined because the base image's python3 (3.11) lacks `apt_pkg`, so
-  `add-apt-repository` breaks.
+  H.264/HEVC VAAPI decode, AND swaps the base image's outdated GPU compute
+  runtime for the modern kobuk set (`intel-opencl-icd` 26.22.38646 /
+  `libze-intel-gpu1` / `libze1` 1.28.6 / `libigc2` 2.36.5 / `libigdgmm12`) so
+  OpenVINO `device: GPU` detection works too. The base NPU image's bundled
+  media driver (24.3.4) cannot init VAAPI on Panther Lake and its GPU runtime
+  (24.52/IGC 2.5.6, Jan 2025) cannot drive the newer xe GPU. `build.sh` builds
+  this on top of the NPU image; `compose/docker-compose.yml` uses the `-vaapi`
+  image. The PPA key is inlined because the base image's python3 (3.11) lacks
+  `apt_pkg`, so `add-apt-repository` breaks.
+- `compose/docker-compose.yml` - pass `/dev/dri/card0` in addition to
+  `renderD128` and `/dev/accel`, which OpenVINO GPU compute needs.
+- `scripts/verify-gpu.py` - new `verify-frigate-gpu` script that compiles the
+  model for the GPU, mirroring `verify-frigate-npu`.
 
 ---
 
@@ -358,6 +429,14 @@ on Ubuntu 24.04 with the Intel NPU stack:
   Install the kobuk-PPA build (26.2.x) as a derived `-vaapi` image layer, and
   drop the base image's leftover Intel GPU apt repo first (its key is removed at
   build time, so apt fails with NO_PUBKEY at runtime). Validate with `vainfo`.
+- **GPU compute on Panther Lake also needs the modern runtime.** The base
+  image's GitHub-deb runtime (level-zero-gpu 1.6, IGC 2.5.6, opencl-icd 24.52,
+  Jan 2025) cannot drive the newer xe/Panther Lake host driver, so OpenVINO
+  `device: GPU` fails even though the NPU works. Purge the old packages
+  (`intel-igc-*`, `intel-level-zero-gpu*`, `intel-opencl-icd*`, `level-zero`)
+  and install the identical kobuk-PPA set; it is already an apt source in the
+  `-vaapi` layer. Also pass `/dev/dri/card0` - GPU compute needs card0 +
+  renderD128, VAAPI needs only renderD128. Validate with `verify-frigate-gpu`.
 
 ---
 
