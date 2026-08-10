@@ -433,13 +433,11 @@ for hardware video decoding.
 
 # Panther Lake GPU inference
 
-PR #2 extends the derived image beyond media decode.
+The NPU was not the only part of the Intel stack that needed newer userspace.
 
-The older Intel GPU compute runtime inherited from the Frigate 0.17.2 build did not work correctly with the Panther Lake `xe` GPU on the validated MS-03.
+The Intel GPU compute runtime inherited from the Frigate 0.17.2 build could not drive the Panther Lake `xe` GPU on the validated MS-03. The Panther Lake image replaces that runtime with a newer Intel GPU compute stack.
 
-The derived image replaces that runtime with a newer Intel GPU compute stack.
-
-With that change, OpenVINO inside the Frigate container reports:
+With the updated runtime, OpenVINO inside the Frigate container reports:
 
 ```text
 ['CPU', 'GPU', 'NPU']
